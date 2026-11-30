@@ -1144,10 +1144,26 @@ def import_abrechnung():
 
     # Create statement
     abrechnungsdatum = periode_to_date(periode)
-    cursor = conn.execute('''
-        INSERT INTO abrechnungen (konto_id, periode, abrechnungsdatum, gesamtbetrag, file_hash, datei_pfad, datei_name, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'offen')
-    ''', (konto_id, periode, abrechnungsdatum, gesamtbetrag, file_hash, saved_filepath, original_filename))
+    try:
+        cursor = conn.execute('''
+            INSERT INTO abrechnungen (konto_id, periode, abrechnungsdatum, gesamtbetrag, file_hash, datei_pfad, datei_name, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'offen')
+        ''', (konto_id, periode, abrechnungsdatum, gesamtbetrag, file_hash, saved_filepath, original_filename))
+    except sqlite3.IntegrityError:
+        # UNIQUE(konto_id, periode): Periode existiert schon – z.B. weil ein
+        # paralleler Import derselben Datei inzwischen committet hat.
+        conn.rollback()
+        vorhandene = conn.execute(
+            'SELECT id FROM abrechnungen WHERE konto_id = ? AND periode = ?',
+            (konto_id, periode)
+        ).fetchone()
+        conn.close()
+        if saved_filepath and os.path.exists(saved_filepath):
+            os.remove(saved_filepath)
+        return jsonify({
+            'error': f'Abrechnung für {periode} wurde bereits importiert',
+            'id': vorhandene['id'] if vorhandene else None
+        }), 409
     abrechnung_id = cursor.lastrowid
 
     # Insert transactions with position number

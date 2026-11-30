@@ -2529,6 +2529,22 @@
             importBtn.innerHTML = '<div class="preloader-wrapper tiny active" style="margin-right: 8px;"><div class="spinner-layer spinner-white-only"><div class="circle-clipper left"><div class="circle"></div></div></div></div>Importiere...';
             importBtn.style.pointerEvents = 'none';
 
+            // Abbrechen sperren, Hinweis zeigen und Neuladen abfangen –
+            // ein Reload bricht nur den Browser-Request ab, der Server importiert weiter
+            const cancelBtn = document.querySelector('#import-modal .modal-footer .modal-close');
+            cancelBtn.style.pointerEvents = 'none';
+            cancelBtn.classList.add('grey-text');
+            const hinweis = document.getElementById('import-filename');
+            const originalHinweis = hinweis.innerHTML;
+            hinweis.innerHTML = '<span class="orange-text">Abrechnung wird ausgewertet – das dauert ca. 1–2 Minuten. Bitte Seite nicht neu laden.</span>';
+            const warnBeforeUnload = (event) => { event.preventDefault(); event.returnValue = ''; };
+            window.addEventListener('beforeunload', warnBeforeUnload);
+            const importBeenden = () => {
+                window.removeEventListener('beforeunload', warnBeforeUnload);
+                cancelBtn.style.pointerEvents = 'auto';
+                cancelBtn.classList.remove('grey-text');
+            };
+
             const formData = new FormData();
             formData.append('file', fileInput.files[0]);
             formData.append('konto_id', kontoId);
@@ -2540,10 +2556,29 @@
                     body: formData
                 });
 
-                const result = await response.json();
+                let result;
+                try {
+                    result = await response.json();
+                } catch (parseError) {
+                    throw new Error(`Server-Fehler (HTTP ${response.status})`);
+                }
+                importBeenden();
 
                 if (result.error) {
                     M.toast({html: result.error, classes: 'red', displayLength: 5000});
+                    hinweis.innerHTML = originalHinweis;
+                    importBtn.innerHTML = originalBtnText;
+                    importBtn.style.pointerEvents = 'auto';
+                    // Bereits importiert: vorhandene Abrechnung anzeigen
+                    if (response.status === 409 && result.id) {
+                        M.Modal.getInstance(document.getElementById('import-modal')).close();
+                        document.getElementById('konto-select').value = kontoId;
+                        M.FormSelect.init(document.getElementById('konto-select'));
+                        await loadAbrechnungen();
+                        document.getElementById('abrechnung-select').value = result.id;
+                        M.FormSelect.init(document.getElementById('abrechnung-select'));
+                        loadAbrechnung();
+                    }
                 } else {
                     // Show success modal with details
                     const gutschriften = result.gutschriften || 0;
@@ -2579,6 +2614,8 @@
                     loadAbrechnung();
                 }
             } catch (error) {
+                importBeenden();
+                hinweis.innerHTML = originalHinweis;
                 M.toast({html: 'Fehler beim Import: ' + error.message, classes: 'red', displayLength: 5000});
                 importBtn.innerHTML = originalBtnText;
                 importBtn.style.pointerEvents = 'auto';
