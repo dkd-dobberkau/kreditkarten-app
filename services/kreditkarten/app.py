@@ -20,6 +20,7 @@ import markdown
 import glob as glob_module
 
 from config import ANTHROPIC_MODEL
+from parsers.karteninhaber import pdf_text, extrahiere_karteninhaber, ordne_karteninhaber_zu
 
 load_dotenv()
 
@@ -471,6 +472,7 @@ def init_db():
     # Additive Migrationen (idempotent: ALTER TABLE läuft nur wenn Spalte fehlt)
     for migration in [
         "ALTER TABLE belege ADD COLUMN begruendung TEXT",
+        "ALTER TABLE transaktionen ADD COLUMN karteninhaber TEXT",
     ]:
         try:
             conn.execute(migration)
@@ -1039,6 +1041,60 @@ def delete_abrechnung(id):
     return jsonify({'success': True})
 
 
+def karteninhaber_nachtragen(conn, abrechnung_id, pdf_pfad):
+    """
+    Setzt transaktionen.karteninhaber anhand der Karten-Abschnitte der
+    Amex-PDF (Haupt- und Zusatzkarten). Gibt die Anzahl zugeordneter
+    Buchungen zurück; Fehler beim Lesen der PDF werden geloggt, nicht geworfen,
+    damit ein Import daran nicht scheitert.
+    """
+    if not pdf_pfad or not pdf_pfad.lower().endswith('.pdf') or not os.path.exists(pdf_pfad):
+        return 0
+    try:
+        eintraege = extrahiere_karteninhaber(pdf_text(pdf_pfad))
+    except Exception as e:
+        app.logger.warning(f"Karteninhaber für Abrechnung {abrechnung_id} nicht lesbar: {e}")
+        return 0
+    if not eintraege:
+        return 0
+
+    transaktionen = [dict(t) for t in conn.execute(
+        'SELECT id, datum, betrag FROM transaktionen WHERE abrechnung_id = ? ORDER BY position',
+        (abrechnung_id,)
+    ).fetchall()]
+    zuordnung = ordne_karteninhaber_zu(transaktionen, eintraege)
+    conn.executemany(
+        'UPDATE transaktionen SET karteninhaber = ? WHERE id = ?',
+        [(inhaber, t_id) for t_id, inhaber in zuordnung.items()]
+    )
+    return len(zuordnung)
+
+
+@app.route('/api/abrechnungen/karteninhaber-nachtragen', methods=['POST'])
+def karteninhaber_nachtragen_alle():
+    """Trägt Karteninhaber für alle Abrechnungen mit hinterlegter PDF nach."""
+    conn = get_db()
+    abrechnungen = conn.execute(
+        'SELECT id, datei_pfad FROM abrechnungen WHERE datei_pfad IS NOT NULL'
+    ).fetchall()
+    zugeordnet = sum(karteninhaber_nachtragen(conn, a['id'], a['datei_pfad']) for a in abrechnungen)
+    conn.commit()
+    conn.close()
+    return jsonify({'success': True, 'abrechnungen': len(abrechnungen), 'zugeordnet': zugeordnet})
+
+
+@app.route('/api/karteninhaber', methods=['GET'])
+def get_karteninhaber():
+    """Alle bekannten Karteninhaber (für Filter)."""
+    conn = get_db()
+    rows = conn.execute('''
+        SELECT DISTINCT karteninhaber FROM transaktionen
+        WHERE karteninhaber IS NOT NULL ORDER BY karteninhaber
+    ''').fetchall()
+    conn.close()
+    return jsonify([r['karteninhaber'] for r in rows])
+
+
 @app.route('/api/abrechnungen/import', methods=['POST'])
 def import_abrechnung():
     """Import a credit card statement (CSV or PDF)."""
@@ -1182,6 +1238,8 @@ def import_abrechnung():
             t.get('waehrung', 'EUR'),
             t.get('betrag_eur', t.get('betrag'))
         ))
+
+    karteninhaber_nachtragen(conn, abrechnung_id, saved_filepath)
 
     conn.commit()
     conn.close()
@@ -1367,6 +1425,7 @@ def get_belege():
     """Get all receipts with filters and pagination."""
     # Filter parameters
     konto_id = request.args.get('konto_id', type=int)
+    karteninhaber = request.args.get('karteninhaber')
     von = request.args.get('von')  # YYYY-MM-DD
     bis = request.args.get('bis')  # YYYY-MM-DD
     status = request.args.get('status')  # zugeordnet / offen / alle
@@ -1386,6 +1445,7 @@ def get_belege():
         'haendler': 'COALESCE(t.haendler, b.datei_name)',
         'betrag': 'COALESCE(t.betrag, 0)',
         'konto': 'COALESCE(k.name, "")',
+        'karteninhaber': 'COALESCE(t.karteninhaber, "")',
         'status': 'CASE WHEN b.transaktion_id IS NOT NULL THEN 1 ELSE 0 END'
     }
     order_column = sort_columns.get(sort_by, sort_columns['datum'])
@@ -1407,6 +1467,10 @@ def get_belege():
     if konto_id:
         conditions.append("a.konto_id = ?")
         params.append(konto_id)
+
+    if karteninhaber:
+        conditions.append("t.karteninhaber = ?")
+        params.append(karteninhaber)
 
     # Date range filter (from extrahierte_daten JSON or transaktion datum)
     if von:
@@ -1442,6 +1506,7 @@ def get_belege():
             t.haendler,
             t.betrag,
             t.beschreibung as transaktion_beschreibung,
+            t.karteninhaber,
             a.periode,
             k.name as konto_name
         FROM belege b

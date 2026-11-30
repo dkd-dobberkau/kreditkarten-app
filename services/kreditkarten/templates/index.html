@@ -330,12 +330,20 @@
             </div>
             <!-- Belege Filters -->
             <div class="row">
-                <div class="col s12 m3">
+                <div class="col s12 m2">
                     <div class="input-field">
                         <select id="belege-konto" onchange="loadBelege()">
                             <option value="">Alle Konten</option>
                         </select>
                         <label>Kreditkarte</label>
+                    </div>
+                </div>
+                <div class="col s12 m2">
+                    <div class="input-field">
+                        <select id="belege-karteninhaber" onchange="loadBelege()">
+                            <option value="">Alle Inhaber</option>
+                        </select>
+                        <label>Karteninhaber</label>
                     </div>
                 </div>
                 <div class="col s12 m2">
@@ -350,7 +358,7 @@
                         <label for="belege-bis" class="active">Bis</label>
                     </div>
                 </div>
-                <div class="col s12 m2">
+                <div class="col s12 m1">
                     <div class="input-field">
                         <select id="belege-status" onchange="loadBelege()">
                             <option value="">Alle</option>
@@ -389,6 +397,9 @@
                                         <th class="sortable" data-sort="konto" onclick="sortBelege('konto')" style="cursor: pointer;">
                                             Konto <i class="material-icons tiny" id="sort-icon-konto">unfold_more</i>
                                         </th>
+                                        <th class="sortable" data-sort="karteninhaber" onclick="sortBelege('karteninhaber')" style="cursor: pointer;">
+                                            Karteninhaber <i class="material-icons tiny" id="sort-icon-karteninhaber">unfold_more</i>
+                                        </th>
                                         <th class="sortable" data-sort="status" onclick="sortBelege('status')" style="cursor: pointer;">
                                             Status <i class="material-icons tiny" id="sort-icon-status">unfold_more</i>
                                         </th>
@@ -397,7 +408,7 @@
                                 </thead>
                                 <tbody id="belege-table-body">
                                     <tr>
-                                        <td colspan="6" class="center-align grey-text">
+                                        <td colspan="7" class="center-align grey-text">
                                             <i class="material-icons">hourglass_empty</i><br>
                                             Lade Belege...
                                         </td>
@@ -1391,9 +1402,15 @@
             loadBelege(0);
         }
 
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text == null ? '' : String(text);
+            return div.innerHTML.replace(/"/g, '&quot;');
+        }
+
         function updateSortIcons() {
             // Reset all icons
-            ['datum', 'haendler', 'betrag', 'konto', 'status'].forEach(col => {
+            ['datum', 'haendler', 'betrag', 'konto', 'karteninhaber', 'status'].forEach(col => {
                 const icon = document.getElementById(`sort-icon-${col}`);
                 if (icon) {
                     if (col === belegeSortBy) {
@@ -1449,11 +1466,27 @@
             });
 
             M.FormSelect.init(document.getElementById('belege-status'));
+            loadKarteninhaberFilter();
+        }
+
+        async function loadKarteninhaberFilter() {
+            const select = document.getElementById('belege-karteninhaber');
+            const auswahl = select.value;
+            try {
+                const inhaber = await api('/api/karteninhaber');
+                select.innerHTML = '<option value="">Alle Inhaber</option>' +
+                    inhaber.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
+                select.value = auswahl;
+            } catch (error) {
+                console.error('Error loading karteninhaber:', error);
+            }
+            M.FormSelect.init(select);
         }
 
         async function loadBelege(offset = 0) {
             belegeCurrentOffset = offset;
             const kontoId = document.getElementById('belege-konto').value;
+            const karteninhaber = document.getElementById('belege-karteninhaber').value;
             const von = document.getElementById('belege-von').value;
             const bis = document.getElementById('belege-bis').value;
             const status = document.getElementById('belege-status').value;
@@ -1461,6 +1494,7 @@
             let url = `/api/belege?limit=${belegeLimit}&offset=${offset}`;
             url += `&sort_by=${belegeSortBy}&sort_order=${belegeSortOrder}`;
             if (kontoId) url += `&konto_id=${kontoId}`;
+            if (karteninhaber) url += `&karteninhaber=${encodeURIComponent(karteninhaber)}`;
             if (von) url += `&von=${von}`;
             if (bis) url += `&bis=${bis}`;
             if (status) url += `&status=${status}`;
@@ -1481,7 +1515,7 @@
             if (!data.belege || data.belege.length === 0) {
                 tbody.innerHTML = `
                     <tr>
-                        <td colspan="6" class="center-align grey-text" style="padding: 40px;">
+                        <td colspan="7" class="center-align grey-text" style="padding: 40px;">
                             <i class="material-icons" style="font-size: 48px;">inbox</i><br>
                             Keine Belege gefunden.
                         </td>
@@ -1497,6 +1531,7 @@
                 const haendlerShort = haendler.length > 30 ? haendler.slice(0, 30) + '...' : haendler;
                 const betrag = b.display_betrag != null ? b.display_betrag.toLocaleString('de-DE', {style: 'currency', currency: b.display_waehrung || 'EUR'}) : '-';
                 const konto = b.konto_name || '-';
+                const karteninhaber = b.karteninhaber || '-';
                 const statusIcon = b.status === 'zugeordnet'
                     ? '<i class="material-icons tiny green-text">check_circle</i> Zugeordnet'
                     : '<i class="material-icons tiny orange-text">warning</i> Offen';
@@ -1507,6 +1542,7 @@
                         <td title="${haendler}">${haendlerShort}</td>
                         <td class="right-align">${betrag}</td>
                         <td>${konto}</td>
+                        <td>${escapeHtml(karteninhaber)}</td>
                         <td>${statusIcon}</td>
                         <td class="center-align">
                             <a href="/api/belege/${b.id}/download" target="_blank" class="btn-flat btn-small" title="Beleg anzeigen">
