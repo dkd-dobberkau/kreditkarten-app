@@ -122,6 +122,14 @@ def pdf_to_images(pdf_path):
         return []
 
 
+def _seite_als_png_base64(seite):
+    """Kodiert eine gerenderte PDF-Seite (PIL-Bild) als Base64-PNG."""
+    import io
+    puffer = io.BytesIO()
+    seite.save(puffer, format='PNG')
+    return base64.b64encode(puffer.getvalue()).decode('utf-8')
+
+
 def extract_with_ai(image_path=None, ocr_text=None, image_base64=None, media_type=None, filename=None):
     """Extract receipt data using Claude AI."""
     if not AI_AVAILABLE:
@@ -156,23 +164,29 @@ WICHTIG zum Datum:
 WICHTIG zur Währung:
 - "waehrung" muss die tatsächliche Rechnungswährung sein (z.B. USD bei "$56.00", EUR bei "€42,20"). Nicht pauschal EUR annehmen.
 
+WICHTIG bei mehreren Seiten:
+- Prüfe ALLE Seiten. Die Endsumme kann auf einer späteren Seite stehen.
+- Enthält das Dokument mehrere eigenständige Rechnungen (je eigene Rechnungsnummer) zur selben Bestellung oder Zahlung, z.B. Amazon mit mehreren Verkäufern: "betrag" und "mwst" sind die Summe aller Rechnungen, "rechnungsnummer" listet alle Nummern kommagetrennt, "haendler" ist die Plattform (z.B. "Amazon").
+
 Falls ein Wert nicht erkennbar ist, setze null."""
 
         content = []
 
-        # Add image if available
+        # Add image(s) if available - bei PDFs ein Bild pro Seite
         if image_base64:
             # Determine media type
             if not media_type:
                 media_type = get_media_type(image_path) if image_path else "image/png"
-            content.append({
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": media_type,
-                    "data": image_base64
-                }
-            })
+            seiten = image_base64 if isinstance(image_base64, list) else [image_base64]
+            for seite in seiten:
+                content.append({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": media_type,
+                        "data": seite
+                    }
+                })
         elif image_path and os.path.exists(image_path):
             content.append({
                 "type": "image",
@@ -247,15 +261,14 @@ def extract_beleg_data(filepath):
         if PDF_SUPPORT:
             images = pdf_to_images(safe_filepath)
             if images:
-                # OCR auf erste Seite
-                import io
-                img_byte_arr = io.BytesIO()
-                images[0].save(img_byte_arr, format='PNG')
-                img_byte_arr.seek(0)
-                image_base64 = base64.b64encode(img_byte_arr.read()).decode('utf-8')
+                # Alle gerenderten Seiten auswerten: Summen stehen oft erst auf
+                # Seite 2, Amazon legt mehrere Rechnungen in ein PDF.
+                image_base64 = [_seite_als_png_base64(seite) for seite in images]
 
                 if OCR_AVAILABLE:
-                    ocr_text = pytesseract.image_to_string(images[0], lang='deu+eng')
+                    ocr_text = "\n\n".join(
+                        pytesseract.image_to_string(seite, lang='deu+eng') for seite in images
+                    )
 
                 # Fallback: Wenn Bild fast leer ist (z.B. Vektor-/HTML-PDF),
                 # direkten Text-Extraktor nutzen
