@@ -1678,7 +1678,7 @@ def update_beleg(id):
 @app.route('/api/belege/upload', methods=['POST'])
 def upload_beleg():
     """Upload and process a receipt."""
-    from parsers import extract_beleg_data
+    from parsers import extract_beleg_data, BelegExtraktionFehler
 
     if 'file' not in request.files:
         return jsonify({'error': 'Keine Datei hochgeladen'}), 400
@@ -1714,8 +1714,14 @@ def upload_beleg():
     with open(filepath, 'wb') as f:
         f.write(content)
 
-    # Extract data with AI
-    extracted = extract_beleg_data(filepath)
+    # Extract data with AI - bei Fehler nichts speichern, sonst bleibt ein leerer Beleg zurück
+    try:
+        extracted = extract_beleg_data(filepath)
+    except BelegExtraktionFehler as e:
+        app.logger.error(f"Beleg-Upload {filename}: {e}")
+        conn.close()
+        os.remove(filepath)
+        return jsonify({'error': f'Beleg konnte nicht ausgelesen werden: {e}'}), 502
 
     # Save to database with error handling
     beleg_id = None
@@ -1761,7 +1767,7 @@ def upload_beleg():
 @app.route('/api/belege/scan-folder', methods=['POST'])
 def scan_belege_folder():
     """Scan inbox folder for new receipts and process them."""
-    from parsers import extract_beleg_data
+    from parsers import extract_beleg_data, BelegExtraktionFehler
 
     inbox_dir = os.path.join(BELEGE_DIR, 'inbox')
     if not os.path.exists(inbox_dir):
@@ -1917,7 +1923,7 @@ def zuordne_beleg(id):
 @app.route('/api/belege/re-extract', methods=['POST'])
 def re_extract_belege():
     """Re-extract data from receipts using AI."""
-    from parsers import extract_beleg_data
+    from parsers import extract_beleg_data, BelegExtraktionFehler
 
     beleg_ids = request.json.get('beleg_ids', [])
 
@@ -1943,8 +1949,12 @@ def re_extract_belege():
             results.append({'id': beleg['id'], 'error': 'Datei nicht gefunden'})
             continue
 
-        # Re-extract with AI
-        extracted = extract_beleg_data(filepath)
+        # Re-extract with AI - bei Fehler die bisherigen Daten behalten
+        try:
+            extracted = extract_beleg_data(filepath)
+        except BelegExtraktionFehler as e:
+            results.append({'id': beleg['id'], 'filename': beleg['datei_name'], 'error': str(e)})
+            continue
 
         # Update database
         conn.execute('''

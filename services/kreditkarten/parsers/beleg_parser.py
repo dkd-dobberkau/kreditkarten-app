@@ -33,6 +33,14 @@ except ImportError:
     AI_AVAILABLE = False
 
 
+class BelegExtraktionFehler(Exception):
+    """KI-Extraktion ist gescheitert (API-Fehler, abgekündigtes Modell, kaputtes JSON).
+
+    Aufrufer dürfen den Beleg dann nicht mit leeren Daten speichern: Der
+    Ordner-Scan erkennt Dateien am Hash und würde ihn sonst nie wieder auslesen.
+    """
+
+
 def get_anthropic_client():
     """Get Anthropic API client."""
     api_key = os.environ.get('ANTHROPIC_API_KEY')
@@ -199,7 +207,7 @@ Falls ein Wert nicht erkennbar ist, setze null."""
 
     except Exception as e:
         print(f"AI Extraktion Fehler: {e}")
-        return None
+        raise BelegExtraktionFehler(f"KI-Extraktion fehlgeschlagen: {e}") from e
 
 
 def extract_beleg_data(filepath):
@@ -208,6 +216,9 @@ def extract_beleg_data(filepath):
 
     Returns:
         dict mit extrahierten Daten
+
+    Raises:
+        BelegExtraktionFehler: wenn die KI-Extraktion versucht wurde und scheiterte
     """
     result = {
         'haendler': None,
