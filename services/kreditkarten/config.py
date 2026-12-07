@@ -9,4 +9,4 @@ import os
 
 # Claude-Modell für AI-Kategorisierung und Beleg-/PDF-Extraktion.
 # Überschreibbar via Umgebungsvariable ANTHROPIC_MODEL (siehe .env).
-ANTHROPIC_MODEL = os.environ.get('ANTHROPIC_MODEL', 'claude-sonnet-4-5-20250929')
+ANTHROPIC_MODEL = os.environ.get('ANTHROPIC_MODEL', 'claude-sonnet-5-5')
